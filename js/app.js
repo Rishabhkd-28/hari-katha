@@ -82,7 +82,8 @@ const I = {
   pin: '<path d="M9 4h6l-1 5 3 3H7l3-3zM12 15v5"/>',
   sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
-  download: '<path d="M12 4v12M7 11l5 5 5-5M5 20h14"/>'
+  download: '<path d="M12 4v12M7 11l5 5 5-5M5 20h14"/>',
+  sync: '<path d="M20 11a8 8 0 0 0-14.5-4M4 5v4h4"/><path d="M4 13a8 8 0 0 0 14.5 4M20 19v-4h-4"/>'
 };
 const FILLED = new Set(['play', 'pause', 'prev', 'next']);
 const icon = (n, filled) => {
@@ -213,7 +214,7 @@ const Sync = {
   fileId: null, busy: false, again: false, needs: false, armed: false, status: 'off', msg: '', last: 0, timer: null, onChange: null,
   enabled: () => localStorage.getItem('hk_sync') === '1',
   hasToken: () => !!(G.token && Date.now() < G.expires - 60000),
-  set(st, msg = '') { this.status = st; this.msg = msg; if (this.onChange) this.onChange(); },
+  set(st, msg = '') { this.status = st; this.msg = msg; if (this.onChange) this.onChange(); updateSyncBtns(); },
   later() { clearTimeout(this.timer); this.timer = setTimeout(() => this.run('quiet'), 4000); },
   arm() {
     if (this.armed) return; this.armed = true;
@@ -280,6 +281,29 @@ const Sync = {
   },
   disable() { localStorage.removeItem('hk_sync'); this.needs = false; this.set('off'); toast('Sync is off on this device'); }
 };
+
+function updateSyncBtns() {
+  const on = Sync.enabled();
+  const state = !on ? 'off' : Sync.status === 'off' ? 'idle' : Sync.status;
+  const tip = !on ? 'Sync across devices: off. Tap to sign in once and turn it on.'
+    : state === 'syncing' ? 'Syncing…' : state === 'ok' ? `Synced. ${Sync.msg.replace('Up to date · ', 'Last: ')}` : state === 'needs' ? 'Sync paused. Tap to reconnect.' : state === 'error' ? `Sync problem: ${Sync.msg}` : 'Sync is on';
+  $$('[data-act="sync"]').forEach(b => { b.dataset.state = state; b.title = tip; b.setAttribute('aria-label', tip); });
+}
+function syncButton() {
+  if (!CFG.googleClientId) return toast('Sync needs the Google Client ID in js/config.js');
+  if (!Sync.enabled()) return Sync.enable();
+  Sync.run('ask').then(() => toast(Sync.status === 'ok' ? 'Synced with your Google account' : Sync.msg || 'Sync is busy, try again in a moment'));
+}
+function askSync() {
+  if (Sync.enabled() || !CFG.googleClientId || localStorage.getItem('hk_sync_asked') || $('#modal').open) return;
+  openModal(`<h2>Keep your clips on all your devices</h2>
+    <p style="margin:0;color:var(--muted)">Sign in with Google once on this device and your clips and folders follow you between your laptop and phone. They are stored in a private spot in your own Google Drive that only Hari Katha can open.</p>
+    <p style="margin:0;color:var(--muted);font-size:13.5px">Google may say the app is not verified. That is expected: tap Advanced, then Go to Hari Katha.</p>
+    <div class="modal-foot"><button type="button" class="btn" id="sy-no">Not now</button><button type="button" class="btn btn-primary" id="sy-yes">${icon('sync')}Sign in and sync</button></div>`, (m, close) => {
+    $('#sy-no', m).onclick = () => { localStorage.setItem('hk_sync_asked', '1'); close(); toast('You can turn sync on any time with the sync button'); };
+    $('#sy-yes', m).onclick = () => { localStorage.setItem('hk_sync_asked', '1'); close(); Sync.enable(); };
+  });
+}
 
 /* ========== Install as an app ========== */
 let installEvt = null;
@@ -440,6 +464,8 @@ function renderShell() {
     <a class="tab" href="#/folder/all">${icon('grid')}<span>All</span></a>`;
   applyTheme();
   $$('[data-act="install"]').forEach(b => { b.innerHTML = icon('download'); });
+  $$('[data-act="sync"]').forEach(b => { b.innerHTML = icon('sync'); });
+  updateSyncBtns();
   showInstall(!!installEvt);
   renderSideFolders();
 }
@@ -467,6 +493,7 @@ document.addEventListener('click', e => {
   if (act === 'theme') { S.settings.theme = S.settings.theme === 'light' ? 'dark' : 'light'; applyTheme(); save(); }
   if (act === 'settings') settingsModal();
   if (act === 'install') promptInstall();
+  if (act === 'sync') syncButton();
   if (act === 'new-folder') folderModal(null, () => route());
 });
 window.addEventListener('scroll', () => $('#topbar').classList.toggle('scrolled', scrollY > 8), { passive: true });
@@ -1935,6 +1962,7 @@ function settingsModal() {
   loadYT().catch(() => {});
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (Sync.enabled()) Sync.run('quiet');
+  else setTimeout(askSync, 2200);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Sync.enabled() && Date.now() - Sync.last > 20000) Sync.run('quiet'); });
   addEventListener('online', () => { if (Sync.enabled()) Sync.run('quiet'); });
   setInterval(() => { if (!document.hidden && Sync.enabled() && Sync.hasToken()) Sync.run('quiet'); }, 60000);
