@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hari Katha — keep only the part that moves you</title>
+<meta name="description" content="Save just the part of a YouTube video you love, as your own titled clip, sorted into folders and replayed here.">
+<meta name="theme-color" content="#0D070C">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%23580B54'/%3E%3Cellipse cx='20' cy='17' rx='8' ry='11' fill='none' stroke='%23F2D9EE' stroke-width='2'/%3E%3Cellipse cx='20' cy='17' rx='4' ry='6' fill='%23F2D9EE'/%3E%3Cpath d='M20 28v8' stroke='%23F2D9EE' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=Inter:wght@400;500;600;700&family=Tiro+Devanagari+Hindi&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="Main menu">
+    <a href="#/" class="brand" aria-label="Hari Katha home">
+      <svg class="brand-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true"><ellipse cx="20" cy="17" rx="9" ry="12.5" stroke="currentColor" stroke-width="1.6"/><ellipse cx="20" cy="17" rx="5.2" ry="7.4" stroke="currentColor" stroke-width="1.6"/><ellipse cx="20" cy="17.5" rx="2.4" ry="3.4" fill="currentColor"/><path d="M20 29.5V38" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span><span class="brand-name">Hari Katha</span><span class="brand-deva">हरि कथा</span></span>
+    </a>
+    <nav class="side-nav" id="side-nav"></nav>
+    <div class="side-folders-wrap" style="display:flex;flex-direction:column;flex:1;min-height:0">
+      <div class="side-label"><span>Folders</span><button type="button" data-act="new-folder" aria-label="New folder"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button></div>
+      <div class="side-folders" id="side-folders"></div>
+    </div>
+    <div class="side-foot">
+      <button type="button" class="icon-btn" data-act="theme" aria-label="Switch light or dark"></button>
+      <button type="button" class="icon-btn" data-act="settings" aria-label="Settings"></button>
+    </div>
+  </aside>
+
+  <header class="topbar" id="topbar">
+    <a href="#/" class="brand" aria-label="Hari Katha home">
+      <svg class="brand-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true"><ellipse cx="20" cy="17" rx="9" ry="12.5" stroke="currentColor" stroke-width="1.6"/><ellipse cx="20" cy="17" rx="5.2" ry="7.4" stroke="currentColor" stroke-width="1.6"/><ellipse cx="20" cy="17.5" rx="2.4" ry="3.4" fill="currentColor"/><path d="M20 29.5V38" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span class="brand-name">Hari Katha</span>
+    </a>
+    <div class="top-actions">
+      <button type="button" class="icon-btn" data-act="theme" aria-label="Switch light or dark"></button>
+      <button type="button" class="icon-btn" data-act="settings" aria-label="Settings"></button>
+    </div>
+  </header>
+
+  <main id="view" class="view" tabindex="-1"></main>
+
+  <nav class="tabbar" id="tabbar" aria-label="Tabs"></nav>
+</div>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<dialog class="modal" id="modal"></dialog>
+<input type="file" id="file-input" accept="image/*" hidden>
+
+<script src="js/config.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
