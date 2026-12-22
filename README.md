@@ -67,3 +67,14 @@ Limits: 100 uploads a day per project; files up to 256 GB. Upload only videos yo
 - Some videos block playing outside YouTube; Hari Katha tells you when that happens.
 
 Keyboard: Watch view: Space play/pause, ← → skip 5 s, F full screen, N/P next/previous. Reels: ↑ ↓ move, Space pause, M sound, L like.
+
+## Hosting (Vercel)
+
+Live at https://hari-katha.vercel.app. Config is in `vercel.json`.
+Pushing to GitHub (`git add -A && git commit -m "..." && git push`) runs a local git hook that deploys to Vercel.
+To deploy by hand: `vercel deploy --prod`.
+
+## Installing and syncing
+
+- Install: use the install icon in the app (or "Add to Home Screen" on iPhone).
+- Sync: tap the sync icon once per device and sign in with the same Google account. Clips are kept in a private app-data file in your own Google Drive.
