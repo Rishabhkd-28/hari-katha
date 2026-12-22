@@ -1,0 +1,21 @@
+{
+  "name": "Hari Katha",
+  "short_name": "Hari Katha",
+  "description": "Keep only the part of a YouTube video that moves you.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0D070C",
+  "theme_color": "#0D070C",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "New clip", "url": "/#/new" },
+    { "name": "Reels", "url": "/#/reels" }
+  ]
+}

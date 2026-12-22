@@ -558,3 +558,9 @@ dialog.modal[open] { animation: modal .4s var(--ease-out); }
 .hero-alt:hover { text-decoration: underline; text-underline-offset: 3px; }
 .hero-alt svg { width: 17px; height: 17px; }
 .btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+
+/* typed times: make them clearly editable */
+.time-box input { border-bottom: 1px dashed var(--line); padding-bottom: 2px; }
+.time-box input:focus { border-bottom-color: var(--accent); }
+.time-hint { margin: 12px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.time-hint b { color: var(--text, inherit); font-weight: 600; }

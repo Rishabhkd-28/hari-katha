@@ -18,7 +18,7 @@ function fmt(sec) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 }
 function parseTime(str) {
-  str = String(str ?? '').trim();
+  str = String(str ?? '').trim().replace(/\s*:\s*/g, ':');
   if (!str) return NaN;
   if (/^\d+(\.\d+)?$/.test(str)) return +str;
   const hms = str.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i);
@@ -98,10 +98,11 @@ const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const DEFAULT = () => ({
   v: 1,
   clips: [],
+  tomb: {},
   folders: [
     ['katha', 'Katha', '#9B2C8F'], ['kirtan', 'Kirtan', '#C9A24E'],
     ['podcasts', 'Podcasts', '#3B5BA5'], ['memes', 'Memes', '#B5527A']
-  ].map(([id, name, color], i) => ({ id, name, color, pinned: false, order: i, createdAt: Date.now() })),
+  ].map(([id, name, color], i) => ({ id, name, color, pinned: false, order: i, createdAt: 0 })),
   settings: { theme: 'dark', speed: 1, autoplay: true, fit: 'fill', loopReels: true, loopWatch: false, muted: false }
 });
 let S = DEFAULT();
@@ -142,14 +143,159 @@ async function loadState() {
 }
 let saveTimer;
 function save() {
+  stamp();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try {
-      if (Store.db) await Store.set('state', JSON.parse(JSON.stringify(S)));
-      else localStorage.setItem('harikatha', JSON.stringify(S));
-    } catch { toast('Could not save. Browser storage may be full.'); }
-  }, 120);
+  saveTimer = setTimeout(persistNow, 120);
+  if (Sync.enabled()) Sync.later();
 }
+async function persistNow() {
+  try {
+    if (Store.db) await Store.set('state', JSON.parse(JSON.stringify(S)));
+    else localStorage.setItem('harikatha', JSON.stringify(S));
+  } catch { toast('Could not save. Browser storage may be full.'); }
+}
+
+/* ========== Sync across devices ==========
+   Your clips and folders are copied to a hidden app-data file in YOUR Google Drive
+   (only this app can see it). Every device signed in with the same Google account
+   merges with that file: nothing is lost, newest edit wins, deletions are remembered. */
+const sigs = new Map();
+const sigOf = it => { const { updatedAt, ...rest } = it; return JSON.stringify(rest); };
+function initSigs() {
+  sigs.clear();
+  S.clips.forEach(c => sigs.set('c' + c.id, sigOf(c)));
+  S.folders.forEach(f => sigs.set('f' + f.id, sigOf(f)));
+}
+function stamp() {
+  const now = Date.now(), seen = new Set();
+  S.tomb = S.tomb || {};
+  [['c', S.clips], ['f', S.folders]].forEach(([k, arr]) => arr.forEach(it => {
+    const key = k + it.id; seen.add(key);
+    const sig = sigOf(it);
+    if (sigs.get(key) !== sig) { sigs.set(key, sig); it.updatedAt = now; }
+  }));
+  for (const key of [...sigs.keys()]) if (!seen.has(key)) { sigs.delete(key); S.tomb[key] = now; }
+}
+const stampOf = it => it.updatedAt || it.createdAt || 0;
+const byId = (x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+const coreOf = st => ({
+  clips: [...(st.clips || [])].sort(byId),
+  folders: [...(st.folders || [])].sort(byId),
+  tomb: Object.fromEntries(Object.entries(st.tomb || {}).sort())
+});
+function mergeSync(a, b) {
+  const tomb = { ...(b.tomb || {}) };
+  for (const [k, v] of Object.entries(a.tomb || {})) tomb[k] = Math.max(tomb[k] || 0, v);
+  const cutoff = Date.now() - 90 * 864e5;
+  for (const k of Object.keys(tomb)) if (tomb[k] < cutoff) delete tomb[k];
+  const pick = (kind, x, y) => {
+    const m = new Map();
+    [...(x || []), ...(y || [])].forEach(it => { const c = m.get(it.id); if (!c || stampOf(it) > stampOf(c)) m.set(it.id, it); });
+    return [...m.values()].filter(it => { const t = tomb[kind + it.id]; return !(t && t >= stampOf(it)); }).sort(byId);
+  };
+  return { clips: pick('c', a.clips, b.clips), folders: pick('f', a.folders, b.folders), tomb: Object.fromEntries(Object.entries(tomb).sort()) };
+}
+async function driveReq(token, path, opts = {}) {
+  const r = await fetch('https://www.googleapis.com' + path, { ...opts, headers: { Authorization: `Bearer ${token}`, ...(opts.headers || {}) } });
+  if (r.ok) return r;
+  const j = await r.json().catch(() => ({}));
+  const msg = j?.error?.message || `Google Drive error ${r.status}`;
+  const e = new Error(r.status === 401 ? 'Google sign-in expired' : /not been used|disabled/i.test(msg) ? 'Google Drive is switched off for this app’s project' : r.status === 403 ? 'Google did not allow Drive access. Turn sync off, then on, and tick the Drive box' : msg);
+  e.status = r.status; if (r.status === 401) G.token = null;
+  throw e;
+}
+function afterSync() {
+  renderSideFolders();
+  const { parts } = parseHash();
+  if ((!parts[0] || parts[0] === 'folder') && !$('#modal').open) route();
+}
+const Sync = {
+  fileId: null, busy: false, again: false, needs: false, armed: false, status: 'off', msg: '', last: 0, timer: null, onChange: null,
+  enabled: () => localStorage.getItem('hk_sync') === '1',
+  hasToken: () => !!(G.token && Date.now() < G.expires - 60000),
+  set(st, msg = '') { this.status = st; this.msg = msg; if (this.onChange) this.onChange(); },
+  later() { clearTimeout(this.timer); this.timer = setTimeout(() => this.run('quiet'), 4000); },
+  arm() {
+    if (this.armed) return; this.armed = true;
+    document.addEventListener('click', () => { this.armed = false; if (this.enabled() && !this.hasToken()) this.run('ask'); }, { once: true, capture: true });
+  },
+  async pull(token) {
+    if (!this.fileId) {
+      const r = await driveReq(token, `/drive/v3/files?spaces=appDataFolder&pageSize=1&fields=files(id)&q=${encodeURIComponent("name='hari-katha-sync.json'")}`);
+      this.fileId = (await r.json()).files?.[0]?.id || null;
+    }
+    if (!this.fileId) return null;
+    const r = await driveReq(token, `/drive/v3/files/${this.fileId}?alt=media`);
+    let j; try { j = JSON.parse(await r.text()); } catch { throw new Error('The sync file could not be read, so nothing was changed'); }
+    if (!j || !Array.isArray(j.clips) || !Array.isArray(j.folders)) throw new Error('The sync file looks wrong, so nothing was changed');
+    return j;
+  },
+  async push(token, data) {
+    const body = JSON.stringify({ v: 1, at: Date.now(), ...data });
+    if (this.fileId) { await driveReq(token, `/upload/drive/v3/files/${this.fileId}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body }); return; }
+    const b = 'hk' + uid();
+    const multi = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: 'hari-katha-sync.json', parents: ['appDataFolder'] })}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`;
+    const r = await driveReq(token, '/upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body: multi });
+    this.fileId = (await r.json()).id;
+  },
+  async run(mode = 'quiet') {
+    if (!this.enabled()) return;
+    if (this.busy) { this.again = true; return; }
+    if (mode === 'quiet' && this.needs && !this.hasToken()) { this.set('needs', 'Tap anywhere to reconnect'); this.arm(); return; }
+    this.busy = true; this.set('syncing', 'Syncing…');
+    try {
+      let token;
+      try { token = await googleToken(mode); }
+      catch { this.needs = true; this.set('needs', 'Tap anywhere to reconnect'); this.arm(); return; }
+      this.needs = false;
+      stamp();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const remote = await this.pull(token);
+          const local = coreOf(S);
+          const merged = remote ? mergeSync(local, remote) : local;
+          if (JSON.stringify(merged) !== JSON.stringify(local)) {
+            S.clips = merged.clips; S.folders = merged.folders; S.tomb = merged.tomb;
+            initSigs(); await persistNow(); afterSync();
+          }
+          if (!remote || JSON.stringify(coreOf(remote)) !== JSON.stringify(merged)) await this.push(token, merged);
+          break;
+        } catch (e) { if (e.status === 404 && attempt === 0) { this.fileId = null; continue; } throw e; }
+      }
+      this.last = Date.now();
+      this.set('ok', `Up to date · ${new Date(this.last).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
+    } catch (e) {
+      if (e.status === 401) { this.needs = true; this.set('needs', 'Tap anywhere to reconnect'); this.arm(); }
+      else this.set('error', e.message || 'Sync failed');
+    } finally {
+      this.busy = false;
+      if (this.again) { this.again = false; this.later(); }
+    }
+  },
+  async enable() {
+    localStorage.setItem('hk_sync', '1'); this.needs = false;
+    await this.run('ask');
+    if (this.status === 'needs') { localStorage.removeItem('hk_sync'); this.set('off'); toast('Sync was not turned on'); }
+    else if (this.status === 'ok') toast('Sync is on. Open Hari Katha on your other devices and turn it on there too.');
+  },
+  disable() { localStorage.removeItem('hk_sync'); this.needs = false; this.set('off'); toast('Sync is off on this device'); }
+};
+
+/* ========== Install as an app ========== */
+let installEvt = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function showInstall(on) { $$('[data-act="install"]').forEach(b => { b.style.display = on ? '' : 'none'; }); }
+async function promptInstall() {
+  if (!installEvt) return;
+  const e = installEvt; installEvt = null; showInstall(false);
+  e.prompt(); await e.userChoice.catch(() => {});
+}
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); installEvt = e; showInstall(true);
+  toast('Install Hari Katha as an app on this device', [{ label: 'Install', fn: promptInstall }]);
+});
+window.addEventListener('appinstalled', () => { installEvt = null; showInstall(false); toast('Hari Katha is installed'); });
 
 const folderById = id => S.folders.find(f => f.id === id);
 const clipById = id => S.clips.find(c => c.id === id);
@@ -293,6 +439,8 @@ function renderShell() {
     <a class="tab" href="#/folder/liked">${icon('heart')}<span>Liked</span></a>
     <a class="tab" href="#/folder/all">${icon('grid')}<span>All</span></a>`;
   applyTheme();
+  $$('[data-act="install"]').forEach(b => { b.innerHTML = icon('download'); });
+  showInstall(!!installEvt);
   renderSideFolders();
 }
 function renderSideFolders() {
@@ -318,6 +466,7 @@ document.addEventListener('click', e => {
   const act = b.dataset.act;
   if (act === 'theme') { S.settings.theme = S.settings.theme === 'light' ? 'dark' : 'light'; applyTheme(); save(); }
   if (act === 'settings') settingsModal();
+  if (act === 'install') promptInstall();
   if (act === 'new-folder') folderModal(null, () => route());
 });
 window.addEventListener('scroll', () => $('#topbar').classList.toggle('scrolled', scrollY > 8), { passive: true });
@@ -507,12 +656,13 @@ function Editor(view, q) {
         </div>
         <div class="trim-scale mono"><span id="sc-a"></span><span id="sc-m"></span><span id="sc-b"></span></div>
         <div class="times">
-          <div class="time-box"><label for="t-s">Start</label><input id="t-s" inputmode="numeric" autocomplete="off">
+          <div class="time-box"><label for="t-s">Start</label><input id="t-s" inputmode="text" placeholder="0:00" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
             <div class="nudges"><button type="button" class="nudge" data-n="s,-1">−1s</button><button type="button" class="nudge" data-n="s,1">+1s</button><button type="button" class="nudge" data-n="s,now">Now</button></div></div>
-          <div class="time-box"><label for="t-e">End</label><input id="t-e" inputmode="numeric" autocomplete="off">
+          <div class="time-box"><label for="t-e">End</label><input id="t-e" inputmode="text" placeholder="0:00" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
             <div class="nudges"><button type="button" class="nudge" data-n="e,-1">−1s</button><button type="button" class="nudge" data-n="e,1">+1s</button><button type="button" class="nudge" data-n="e,now">Now</button></div></div>
           <div class="time-box len"><span>Length</span><strong id="t-l">0:00</strong></div>
         </div>
+        <p class="time-hint">Or type the exact times: <b>m:ss</b> or <b>h:mm:ss</b> (for example 1:05 or 1:02:30), then press Enter. Start and End are cut exactly as typed.</p>
         <div class="trim-actions">
           <button type="button" class="btn btn-sm" id="pv-btn">${icon('play')}<span>Preview part</span></button>
           <button type="button" class="btn btn-sm btn-ghost" id="pv-loop" aria-pressed="false">${icon('loop')}<span>Loop preview</span></button>
@@ -640,10 +790,20 @@ function Editor(view, q) {
   };
   $('#h-s').addEventListener('keydown', keyNudge('s'));
   $('#h-e').addEventListener('keydown', keyNudge('e'));
+  const setTyped = (which, v) => {
+    const dur = Math.floor(E.duration);
+    if (!dur) return;
+    if (v > dur) { toast(`That is past the end of the video (${fmt(dur)})`); v = dur; }
+    v = Math.max(0, Math.round(v));
+    const len = Math.max(1, E.end - E.start);
+    if (which === 's') { E.start = Math.min(v, dur - 1); if (E.end <= E.start) E.end = Math.min(dur, E.start + len); }
+    else { E.end = Math.max(v, 1); if (E.end <= E.start) E.start = Math.max(0, E.end - len); }
+    drawTrim();
+  };
   const commitInput = (inp, which) => {
     const v = parseTime(inp.value);
     if (isNaN(v)) { toast('Type a time like 1:05 or 1:02:30'); }
-    else which === 's' ? setStart(v) : setEnd(v);
+    else setTyped(which, v);
     inp.blur(); drawTrim();
     peek(which === 's' ? E.start : E.end, true);
   };
@@ -1287,22 +1447,27 @@ function loadGIS() {
   });
   return G.script;
 }
-async function googleToken() {
+const G_SCOPES = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/drive.appdata';
+/* mode 'ask' may show Google's window; 'quiet' never shows anything and fails instead */
+async function googleToken(mode = 'ask') {
   if (G.token && Date.now() < G.expires - 60000) return G.token;
   if (!CFG.googleClientId) throw new Error('Add your Google Client ID in js/config.js first (see README)');
   await loadGIS();
   return new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(new Error('Google sign-in timed out')), mode === 'quiet' ? 15000 : 300000);
     G.client = google.accounts.oauth2.initTokenClient({
       client_id: CFG.googleClientId,
-      scope: 'https://www.googleapis.com/auth/youtube.upload',
+      scope: G_SCOPES,
       callback: r => {
+        clearTimeout(timer);
         if (r.error) return rej(new Error(r.error_description || 'Google sign-in was cancelled'));
         G.token = r.access_token; G.expires = Date.now() + (r.expires_in || 3600) * 1000;
+        localStorage.setItem('hk_g', '1');
         res(G.token);
       },
-      error_callback: e => rej(new Error(e?.message || 'Google sign-in was cancelled'))
+      error_callback: e => { clearTimeout(timer); rej(new Error(e?.message || 'Google sign-in was cancelled')); }
     });
-    G.client.requestAccessToken({ prompt: G.token ? '' : 'consent' });
+    G.client.requestAccessToken({ prompt: mode === 'quiet' ? 'none' : (localStorage.getItem('hk_g') ? '' : 'consent') });
   });
 }
 async function youtubeUpload(blob, meta, onProgress) {
@@ -1375,12 +1540,13 @@ function Upload(view, q) {
         </div>
         <div class="trim-scale mono"><span id="u-sa"></span><span id="u-sm"></span><span id="u-sb"></span></div>
         <div class="times">
-          <div class="time-box"><label for="u-ts">Start</label><input id="u-ts" inputmode="numeric" autocomplete="off">
+          <div class="time-box"><label for="u-ts">Start</label><input id="u-ts" inputmode="text" placeholder="0:00" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
             <div class="nudges"><button type="button" class="nudge" data-n="s,-1">−1s</button><button type="button" class="nudge" data-n="s,1">+1s</button><button type="button" class="nudge" data-n="s,now">Now</button></div></div>
-          <div class="time-box"><label for="u-te">End</label><input id="u-te" inputmode="numeric" autocomplete="off">
+          <div class="time-box"><label for="u-te">End</label><input id="u-te" inputmode="text" placeholder="0:00" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
             <div class="nudges"><button type="button" class="nudge" data-n="e,-1">−1s</button><button type="button" class="nudge" data-n="e,1">+1s</button><button type="button" class="nudge" data-n="e,now">Now</button></div></div>
           <div class="time-box len"><span>Length</span><strong id="u-tl">0:00</strong></div>
         </div>
+        <p class="time-hint">Or type the exact times: <b>m:ss</b> or <b>h:mm:ss</b> (for example 1:05 or 1:02:30), then press Enter. Start and End are cut exactly as typed.</p>
         <div class="trim-actions">
           <button type="button" class="btn btn-sm" id="u-pv">${icon('play')}<span>Preview part</span></button>
         </div>
@@ -1522,7 +1688,17 @@ function Upload(view, q) {
     peek(w === 's' ? U.start : U.end);
   };
   $('#u-hs').addEventListener('keydown', keys('s')); $('#u-he').addEventListener('keydown', keys('e'));
-  const commit = (inp, w) => { const v = parseTime(inp.value); if (isNaN(v)) toast('Type a time like 1:05 or 1:02:30'); else w === 's' ? setS(v) : setE(v); inp.blur(); draw(); peek(w === 's' ? U.start : U.end); };
+  const setTypedU = (w, v) => {
+    const dur = Math.floor(U.duration);
+    if (!dur) return;
+    if (v > dur) { toast(`That is past the end of the video (${fmt(dur)})`); v = dur; }
+    v = Math.max(0, Math.round(v));
+    const len = Math.max(1, U.end - U.start);
+    if (w === 's') { U.start = Math.min(v, dur - 1); if (U.end <= U.start) U.end = Math.min(dur, U.start + len); }
+    else { U.end = Math.max(v, 1); if (U.end <= U.start) U.start = Math.max(0, U.end - len); }
+    draw();
+  };
+  const commit = (inp, w) => { const v = parseTime(inp.value); if (isNaN(v)) toast('Type a time like 1:05 or 1:02:30'); else setTypedU(w, v); inp.blur(); draw(); peek(w === 's' ? U.start : U.end); };
   tS.addEventListener('change', () => commit(tS, 's')); tE.addEventListener('change', () => commit(tE, 'e'));
   [tS, tE].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') i.dispatchEvent(new Event('change')); }));
   $('#up-trim').addEventListener('click', e => {
@@ -1689,6 +1865,13 @@ function settingsModal() {
     <div class="field"><label class="label" for="st-speed">Playback speed</label><select class="select" id="st-speed">${SPEEDS.map(s => `<option value="${s}" ${s === S.settings.speed ? 'selected' : ''}>${s}×</option>`).join('')}</select></div>
     <div class="switch"><span id="st-ap-l">Watch view: play the next clip automatically</span><button type="button" class="toggle" id="st-ap" role="switch" aria-labelledby="st-ap-l" aria-checked="${S.settings.autoplay}"></button></div>
     <div class="switch"><span id="st-lr-l">Reels: repeat each clip (off moves to the next)</span><button type="button" class="toggle" id="st-lr" role="switch" aria-labelledby="st-lr-l" aria-checked="${S.settings.loopReels}"></button></div>
+    <div class="field"><span class="label">Sync across devices</span>
+      <p style="margin:0;color:var(--muted);font-size:14px" id="st-sync-info">Use the same Google account on your laptop and phone and your clips and folders follow you. They are kept in a private spot in your own Google Drive that only Hari Katha can open.</p>
+      <p style="margin:0;font-size:14px;font-weight:500" id="st-sync-msg"></p>
+      <div class="chips"><button type="button" class="btn btn-sm" id="st-sync-on"></button><button type="button" class="btn btn-sm btn-ghost" id="st-sync-off">Turn off</button></div></div>
+    <div class="field"><span class="label">Install app</span>
+      <p style="margin:0;color:var(--muted);font-size:14px" id="st-inst-msg"></p>
+      <div class="chips"><button type="button" class="btn btn-sm" id="st-inst" style="display:none">${icon('download')}Install Hari Katha</button></div></div>
     <div class="field"><span class="label">Backup</span><p style="margin:0;color:var(--muted);font-size:14px">Your clips are stored in this browser. Download a backup to move them to another device.</p>
       <div class="chips"><button type="button" class="btn btn-sm" id="st-exp">${icon('download')}Download backup</button><button type="button" class="btn btn-sm" id="st-imp">${icon('upload')}Restore backup</button></div></div>
     <div class="modal-foot"><button type="button" class="btn btn-primary" id="st-done">Done</button></div>`, (m, close) => {
@@ -1721,6 +1904,24 @@ function settingsModal() {
       };
       inp.click();
     };
+    const drawSync = () => {
+      const on = Sync.enabled(), st = Sync.status;
+      $('#st-sync-on', m).textContent = !on ? 'Turn on sync' : st === 'needs' ? 'Reconnect' : 'Sync now';
+      $('#st-sync-off', m).style.display = on ? '' : 'none';
+      $('#st-sync-msg', m).textContent = !on ? 'Sync is off' : (Sync.msg || 'On');
+      $('#st-sync-msg', m).style.color = st === 'error' ? 'var(--danger, #d96a6a)' : '';
+    };
+    Sync.onChange = drawSync; drawSync();
+    m.addEventListener('close', () => { Sync.onChange = null; }, { once: true });
+    $('#st-sync-on', m).onclick = () => { if (Sync.enabled()) Sync.run('ask'); else Sync.enable(); };
+    $('#st-sync-off', m).onclick = () => { Sync.disable(); drawSync(); };
+    const drawInst = () => {
+      $('#st-inst', m).style.display = installEvt ? '' : 'none';
+      $('#st-inst-msg', m).textContent = isStandalone() ? 'You are using the installed app.' : installEvt ? 'Add Hari Katha to your home screen or desktop so it opens like an app.'
+        : isIOS() ? 'On iPhone or iPad: tap the Share button in Safari, then “Add to Home Screen”.' : 'Open the browser menu and choose “Install app” or “Add to Home screen”.';
+    };
+    drawInst();
+    $('#st-inst', m).onclick = async () => { await promptInstall(); drawInst(); };
     $('#st-done', m).onclick = close;
   });
 }
@@ -1728,8 +1929,14 @@ function settingsModal() {
 /* ========== Start ========== */
 (async function start() {
   await loadState();
+  initSigs();
   renderShell();
   route();
   loadYT().catch(() => {});
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (Sync.enabled()) Sync.run('quiet');
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Sync.enabled() && Date.now() - Sync.last > 20000) Sync.run('quiet'); });
+  addEventListener('online', () => { if (Sync.enabled()) Sync.run('quiet'); });
+  setInterval(() => { if (!document.hidden && Sync.enabled() && Sync.hasToken()) Sync.run('quiet'); }, 60000);
 })();
 })();
